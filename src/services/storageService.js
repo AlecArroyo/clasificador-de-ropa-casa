@@ -174,8 +174,26 @@ export async function addCatalogItem({ owner, file }) {
  * si el catálogo en IndexedDB está vacío.
  */
 const SAMPLE_CATALOG_ENTRIES = [
-  { owner: 'Alec', candidates: ['/catalogo-prueba/alec.jpg', '/catalogo-prueba/alec.jpeg', '/catalogo-prueba/alec.png', '/catalogo-prueba/alec.webp'] },
-  { owner: 'Andhy', candidates: ['/catalogo-prueba/andhy.jpg', '/catalogo-prueba/andhy.jpeg', '/catalogo-prueba/andhy.png', '/catalogo-prueba/andhy.webp'] },
+  {
+    owner: 'Alec',
+    candidates: [
+      '/catalogo-prueba/Shirt%201.jpeg',
+      '/catalogo-prueba/alec.jpg',
+      '/catalogo-prueba/alec.jpeg',
+      '/catalogo-prueba/alec.png',
+      '/catalogo-prueba/alec.webp',
+    ],
+  },
+  {
+    owner: 'Andhy',
+    candidates: [
+      '/catalogo-prueba/Shirt%202.jpeg',
+      '/catalogo-prueba/andhy.jpg',
+      '/catalogo-prueba/andhy.jpeg',
+      '/catalogo-prueba/andhy.png',
+      '/catalogo-prueba/andhy.webp',
+    ],
+  },
 ];
 
 async function fetchFirstAvailableImageBlob(urls) {
