@@ -1,0 +1,24 @@
+{
+  "name": "clasificador-ropa-ar",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "App web AR (PWA) para identificar prendas de Alec vs. Andhy usando Gemini Decisions API",
+  "scripts": {
+    "dev": "vite --host",
+    "build": "vite build",
+    "preview": "vite preview --host"
+  },
+  "dependencies": {
+    "idb-keyval": "^6.2.1",
+    "lucide-react": "^0.468.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.0.14",
+    "@vitejs/plugin-react": "^4.3.4",
+    "tailwindcss": "^4.0.14",
+    "vite": "^6.2.2"
+  }
+}

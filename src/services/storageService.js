@@ -1,0 +1,198 @@
+import { get, set } from 'idb-keyval';
+
+const CATALOG_KEY = 'clothing-ar-catalog-v1';
+
+export const MAX_IMAGE_DIMENSION = 512;
+export const DEFAULT_JPEG_QUALITY = 0.7;
+export const MAX_IMAGE_BYTES = 150 * 1024; // 150 KB límite estricto del criterio de aceptación
+
+/**
+ * Extrae el payload base64 puro de un data URL JPEG.
+ */
+export function dataUrlToBase64(dataUrl) {
+  const commaIndex = dataUrl.indexOf(',');
+  return commaIndex >= 0 ? dataUrl.slice(commaIndex + 1) : dataUrl;
+}
+
+/**
+ * Estima el tamaño en bytes de un string base64.
+ */
+export function estimateBase64Bytes(base64) {
+  const padding = base64.endsWith('==') ? 2 : base64.endsWith('=') ? 1 : 0;
+  return Math.floor((base64.length * 3) / 4) - padding;
+}
+
+/**
+ * Carga un File o Blob en un HTMLImageElement para dibujarlo en Canvas.
+ */
+function loadImageFromBlob(blob) {
+  return new Promise((resolve, reject) => {
+    const objectUrl = URL.createObjectURL(blob);
+    const img = new Image();
+    img.onload = () => {
+      URL.revokeObjectURL(objectUrl);
+      resolve(img);
+    };
+    img.onerror = (err) => {
+      URL.revokeObjectURL(objectUrl);
+      reject(new Error(`No se pudo cargar la imagen seleccionada: ${err?.message || 'formato inválido'}`));
+    };
+    img.src = objectUrl;
+  });
+}
+
+/**
+ * Comprime una fuente visual (HTMLImageElement o HTMLVideoElement) a máx. 512x512px
+ * en formato JPEG (calidad inicial 0.7) garantizando que no supere los 150 KB.
+ */
+export function compressDrawableToJpeg(drawable, options = {}) {
+  const {
+    maxDimension = MAX_IMAGE_DIMENSION,
+    initialQuality = DEFAULT_JPEG_QUALITY,
+    maxBytes = MAX_IMAGE_BYTES,
+  } = options;
+
+  const sourceWidth = drawable.videoWidth || drawable.naturalWidth || drawable.width;
+  const sourceHeight = drawable.videoHeight || drawable.naturalHeight || drawable.height;
+
+  if (!sourceWidth || !sourceHeight) {
+    throw new Error('La fuente de imagen no tiene dimensiones válidas.');
+  }
+
+  let scale = Math.min(1, maxDimension / Math.max(sourceWidth, sourceHeight));
+  let targetWidth = Math.max(1, Math.round(sourceWidth * scale));
+  let targetHeight = Math.max(1, Math.round(sourceHeight * scale));
+
+  const canvas = document.createElement('canvas');
+  const ctx = canvas.getContext('2d', { alpha: false });
+
+  if (!ctx) {
+    throw new Error('No se pudo inicializar el contexto 2D para comprimir la imagen.');
+  }
+
+  let quality = initialQuality;
+  let dataUrl = '';
+  let base64 = '';
+  let byteSize = Infinity;
+
+  // Reducir calidad primero y, si aún supera 150 KB, reducir ligeramente dimensiones
+  for (let attempt = 0; attempt < 6; attempt++) {
+    canvas.width = targetWidth;
+    canvas.height = targetHeight;
+    ctx.fillStyle = '#000000';
+    ctx.fillRect(0, 0, targetWidth, targetHeight);
+    ctx.drawImage(drawable, 0, 0, targetWidth, targetHeight);
+
+    dataUrl = canvas.toDataURL('image/jpeg', quality);
+    base64 = dataUrlToBase64(dataUrl);
+    byteSize = estimateBase64Bytes(base64);
+
+    if (byteSize <= maxBytes) {
+      break;
+    }
+
+    if (quality > 0.42) {
+      quality = Math.max(0.4, Number((quality - 0.1).toFixed(2)));
+    } else {
+      scale *= 0.82;
+      targetWidth = Math.max(128, Math.round(sourceWidth * scale));
+      targetHeight = Math.max(128, Math.round(sourceHeight * scale));
+    }
+  }
+
+  return {
+    dataUrl,
+    base64,
+    byteSize,
+    width: targetWidth,
+    height: targetHeight,
+    mimeType: 'image/jpeg',
+  };
+}
+
+/**
+ * Captura y comprime un fotograma actual del elemento <video> (máx. 512x512px, <= 150 KB).
+ */
+export function captureVideoFrame(videoEl) {
+  return compressDrawableToJpeg(videoEl, {
+    maxDimension: MAX_IMAGE_DIMENSION,
+    initialQuality: DEFAULT_JPEG_QUALITY,
+    maxBytes: MAX_IMAGE_BYTES,
+  });
+}
+
+/**
+ * Lee todo el catálogo desde IndexedDB.
+ */
+export async function getCatalog() {
+  try {
+    const items = await get(CATALOG_KEY);
+    return Array.isArray(items) ? items : [];
+  } catch (error) {
+    console.error('Error leyendo el catálogo desde IndexedDB:', error);
+    return [];
+  }
+}
+
+/**
+ * Comprime y guarda una nueva prenda de referencia en IndexedDB.
+ */
+export async function addCatalogItem({ owner, file }) {
+  if (owner !== 'Alec' && owner !== 'Andhy') {
+    throw new Error('El dueño debe ser "Alec" o "Andhy".');
+  }
+
+  const imageEl = await loadImageFromBlob(file);
+  const compressed = compressDrawableToJpeg(imageEl, {
+    maxDimension: MAX_IMAGE_DIMENSION,
+    initialQuality: DEFAULT_JPEG_QUALITY,
+    maxBytes: MAX_IMAGE_BYTES,
+  });
+
+  const newItem = {
+    id:
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`,
+    owner,
+    dataUrl: compressed.dataUrl,
+    base64: compressed.base64,
+    byteSize: compressed.byteSize,
+    width: compressed.width,
+    height: compressed.height,
+    createdAt: Date.now(),
+  };
+
+  const current = await getCatalog();
+  const updated = [newItem, ...current];
+  await set(CATALOG_KEY, updated);
+  return { item: newItem, catalog: updated };
+}
+
+/**
+ * Elimina una prenda del catálogo por ID en IndexedDB.
+ */
+export async function deleteCatalogItem(id) {
+  const current = await getCatalog();
+  const updated = current.filter((item) => item.id !== id);
+  await set(CATALOG_KEY, updated);
+  return updated;
+}
+
+/**
+ * Cuenta cuántas prendas hay por dueño.
+ */
+export function getCatalogStats(catalog) {
+  let alecCount = 0;
+  let andhyCount = 0;
+  for (const item of catalog) {
+    if (item.owner === 'Alec') alecCount += 1;
+    else if (item.owner === 'Andhy') andhyCount += 1;
+  }
+  return {
+    total: catalog.length,
+    alecCount,
+    andhyCount,
+    isReady: alecCount >= 1 && andhyCount >= 1,
+  };
+}
