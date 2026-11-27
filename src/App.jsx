@@ -4,8 +4,8 @@ import CatalogModal from './components/CatalogModal';
 import {
   addCatalogItem,
   deleteCatalogItem,
-  getCatalog,
   getCatalogStats,
+  seedSampleCatalogIfEmpty,
 } from './services/storageService';
 
 export default function App() {
@@ -15,7 +15,7 @@ export default function App() {
 
   useEffect(() => {
     let active = true;
-    getCatalog().then((items) => {
+    seedSampleCatalogIfEmpty().then((items) => {
       if (active) {
         setCatalog(items);
         setIsCatalogLoaded(true);

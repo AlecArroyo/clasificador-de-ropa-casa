@@ -170,6 +170,72 @@ export async function addCatalogItem({ owner, file }) {
 }
 
 /**
+ * Carga e indexa prendas de prueba incluidas en el repositorio (public/catalogo-prueba/)
+ * si el catálogo en IndexedDB está vacío.
+ */
+const SAMPLE_CATALOG_ENTRIES = [
+  { owner: 'Alec', candidates: ['/catalogo-prueba/alec.jpg', '/catalogo-prueba/alec.jpeg', '/catalogo-prueba/alec.png', '/catalogo-prueba/alec.webp'] },
+  { owner: 'Andhy', candidates: ['/catalogo-prueba/andhy.jpg', '/catalogo-prueba/andhy.jpeg', '/catalogo-prueba/andhy.png', '/catalogo-prueba/andhy.webp'] },
+];
+
+async function fetchFirstAvailableImageBlob(urls) {
+  for (const url of urls) {
+    try {
+      const response = await fetch(url, { cache: 'no-store' });
+      const contentType = response.headers.get('content-type') || '';
+      if (response.ok && contentType.startsWith('image/')) {
+        return await response.blob();
+      }
+    } catch {
+      // Continuar con la siguiente extensión candidata
+    }
+  }
+  return null;
+}
+
+export async function seedSampleCatalogIfEmpty() {
+  const existing = await getCatalog();
+  if (existing.length > 0) {
+    return existing;
+  }
+
+  const seeded = [];
+  for (const entry of SAMPLE_CATALOG_ENTRIES) {
+    const blob = await fetchFirstAvailableImageBlob(entry.candidates);
+    if (!blob) continue;
+
+    try {
+      const imageEl = await loadImageFromBlob(blob);
+      const compressed = compressDrawableToJpeg(imageEl, {
+        maxDimension: MAX_IMAGE_DIMENSION,
+        initialQuality: DEFAULT_JPEG_QUALITY,
+        maxBytes: MAX_IMAGE_BYTES,
+      });
+
+      seeded.push({
+        id: `sample-${entry.owner.toLowerCase()}`,
+        owner: entry.owner,
+        dataUrl: compressed.dataUrl,
+        base64: compressed.base64,
+        byteSize: compressed.byteSize,
+        width: compressed.width,
+        height: compressed.height,
+        createdAt: Date.now(),
+      });
+    } catch (error) {
+      console.warn(`No se pudo procesar la imagen de prueba de ${entry.owner}:`, error);
+    }
+  }
+
+  if (seeded.length > 0) {
+    await set(CATALOG_KEY, seeded);
+    return seeded;
+  }
+
+  return existing;
+}
+
+/**
  * Elimina una prenda del catálogo por ID en IndexedDB.
  */
 export async function deleteCatalogItem(id) {
