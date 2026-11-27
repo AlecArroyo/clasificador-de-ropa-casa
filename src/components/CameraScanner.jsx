@@ -420,7 +420,7 @@ export default function CameraScanner({
               className="mt-5 inline-flex w-full items-center justify-center gap-2 rounded-2xl bg-emerald-500 px-5 py-3 text-sm font-semibold text-white shadow-lg shadow-emerald-500/25 transition active:scale-95 hover:bg-emerald-400"
             >
               <Shirt className="h-4 w-4" />
-              Abrir Catálogo
+              Abrir Catálogo Prueba
             </button>
           </div>
         ) : (
