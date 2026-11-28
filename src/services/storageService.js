@@ -1,10 +1,74 @@
 import { get, set } from 'idb-keyval';
 
 const CATALOG_KEY = 'clothing-ar-catalog-v1';
+const CATALOG_API_ENDPOINT = '/api/catalog';
 
 export const MAX_IMAGE_DIMENSION = 512;
 export const DEFAULT_JPEG_QUALITY = 0.7;
 export const MAX_IMAGE_BYTES = 150 * 1024; // 150 KB límite estricto del criterio de aceptación
+
+function hydrateCatalogItem(item) {
+  return {
+    ...item,
+    base64: item.base64 || dataUrlToBase64(item.dataUrl),
+  };
+}
+
+/**
+ * Intenta leer el catálogo compartido desde Cloudflare D1 (/api/catalog).
+ * Devuelve null si el endpoint no está disponible (ej. en Vite dev local sin Worker).
+ */
+async function fetchRemoteCatalog() {
+  try {
+    const response = await fetch(CATALOG_API_ENDPOINT, { cache: 'no-store' });
+    const contentType = response.headers.get('content-type') || '';
+    if (!response.ok || !contentType.includes('application/json')) {
+      return null;
+    }
+
+    const data = await response.json();
+    if (!Array.isArray(data?.items)) {
+      return null;
+    }
+
+    const hydrated = data.items.map(hydrateCatalogItem);
+    await set(CATALOG_KEY, hydrated);
+    return hydrated;
+  } catch {
+    return null;
+  }
+}
+
+async function saveRemoteCatalogItem(item) {
+  try {
+    const response = await fetch(CATALOG_API_ENDPOINT, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        id: item.id,
+        owner: item.owner,
+        dataUrl: item.dataUrl,
+        byteSize: item.byteSize,
+        width: item.width,
+        height: item.height,
+        createdAt: item.createdAt,
+      }),
+    });
+    return response.ok;
+  } catch {
+    return false;
+  }
+}
+
+async function deleteRemoteCatalogItem(id) {
+  try {
+    await fetch(`${CATALOG_API_ENDPOINT}/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  } catch {
+    // Si está offline, al menos queda borrado en el caché local
+  }
+}
 
 /**
  * Extrae el payload base64 puro de un data URL JPEG.
@@ -166,6 +230,7 @@ export async function addCatalogItem({ owner, file }) {
   const current = await getCatalog();
   const updated = [newItem, ...current];
   await set(CATALOG_KEY, updated);
+  await saveRemoteCatalogItem(newItem);
   return { item: newItem, catalog: updated };
 }
 
@@ -212,6 +277,11 @@ async function fetchFirstAvailableImageBlob(urls) {
 }
 
 export async function seedSampleCatalogIfEmpty() {
+  const remote = await fetchRemoteCatalog();
+  if (remote && remote.length > 0) {
+    return remote;
+  }
+
   const existing = await getCatalog();
   if (existing.length > 0) {
     return existing;
@@ -247,6 +317,12 @@ export async function seedSampleCatalogIfEmpty() {
 
   if (seeded.length > 0) {
     await set(CATALOG_KEY, seeded);
+    // Si D1 está activo pero vacío, guardar las camisas de prueba también en la nube
+    if (remote !== null) {
+      for (const item of seeded) {
+        await saveRemoteCatalogItem(item);
+      }
+    }
     return seeded;
   }
 
@@ -254,12 +330,13 @@ export async function seedSampleCatalogIfEmpty() {
 }
 
 /**
- * Elimina una prenda del catálogo por ID en IndexedDB.
+ * Elimina una prenda del catálogo por ID en IndexedDB y en Cloudflare D1.
  */
 export async function deleteCatalogItem(id) {
   const current = await getCatalog();
   const updated = current.filter((item) => item.id !== id);
   await set(CATALOG_KEY, updated);
+  await deleteRemoteCatalogItem(id);
   return updated;
 }
 

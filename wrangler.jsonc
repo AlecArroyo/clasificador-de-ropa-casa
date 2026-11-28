@@ -6,5 +6,12 @@
   "assets": {
     "directory": "./dist",
     "binding": "ASSETS"
-  }
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "clasificador-ropa-db",
+      "database_id": "10bf2370-2788-449c-b715-4ef52c7451e5"
+    }
+  ]
 }
