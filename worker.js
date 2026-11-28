@@ -2,12 +2,13 @@
  * Cloudflare Worker para:
  * 1. Servir la PWA estática (dist/)
  * 2. Proxy seguro de POST /api/decisions hacia Gemini Decisions API
- * 3. CRUD del catálogo compartido (/api/catalog) sobre Cloudflare D1 (SQLite)
+ * 3. CRUD del catálogo compartido (/api/catalog y /api/owners) sobre Cloudflare D1 (SQLite)
  */
 
 function mapRowToItem(row) {
   return {
     id: row.id,
+    ownerId: row.owner_id,
     owner: row.owner,
     dataUrl: row.data_url,
     byteSize: row.byte_size,
@@ -15,6 +16,24 @@ function mapRowToItem(row) {
     height: row.height,
     createdAt: row.created_at,
   };
+}
+
+async function handleOwnersRequest(request, env) {
+  if (!env.DB) {
+    return Response.json(
+      { error: 'Base de datos D1 no configurada (binding DB).' },
+      { status: 503 }
+    );
+  }
+
+  if (request.method === 'GET') {
+    const { results } = await env.DB.prepare(
+      'SELECT id, name, created_at FROM owners ORDER BY id ASC'
+    ).all();
+    return Response.json({ owners: results || [] });
+  }
+
+  return new Response('Method Not Allowed', { status: 405 });
 }
 
 async function handleCatalogRequest(request, env, pathname) {
@@ -25,16 +44,19 @@ async function handleCatalogRequest(request, env, pathname) {
     );
   }
 
-  // GET /api/catalog -> lista todas las prendas ordenadas de más reciente a más antigua
+  // GET /api/catalog -> lista todas las prendas con el nombre del propietario
   if (pathname === '/api/catalog' && request.method === 'GET') {
     const { results } = await env.DB.prepare(
-      'SELECT id, owner, data_url, byte_size, width, height, created_at FROM garments ORDER BY created_at DESC'
+      `SELECT g.id, g.owner_id, o.name AS owner, g.data_url, g.byte_size, g.width, g.height, g.created_at
+       FROM garments g
+       INNER JOIN owners o ON o.id = g.owner_id
+       ORDER BY g.created_at DESC`
     ).all();
 
     return Response.json({ items: (results || []).map(mapRowToItem) });
   }
 
-  // POST /api/catalog -> guarda una prenda comprimida
+  // POST /api/catalog -> guarda una prenda comprimida asociada al owner_id
   if (pathname === '/api/catalog' && request.method === 'POST') {
     let body;
     try {
@@ -47,7 +69,8 @@ async function handleCatalogRequest(request, env, pathname) {
     if (
       typeof id !== 'string' ||
       !id ||
-      (owner !== 'Alec' && owner !== 'Andhy') ||
+      typeof owner !== 'string' ||
+      !owner.trim() ||
       typeof dataUrl !== 'string' ||
       !dataUrl.startsWith('data:image/')
     ) {
@@ -57,9 +80,24 @@ async function handleCatalogRequest(request, env, pathname) {
       );
     }
 
+    const ownerName = owner.trim();
+    const ownerRow = await env.DB.prepare(
+      'SELECT id, name FROM owners WHERE name = ?'
+    )
+      .bind(ownerName)
+      .first();
+
+    if (!ownerRow) {
+      return Response.json(
+        { error: `El propietario "${ownerName}" no existe en la tabla owners.` },
+        { status: 400 }
+      );
+    }
+
     const item = {
       id,
-      owner,
+      ownerId: ownerRow.id,
+      owner: ownerRow.name,
       dataUrl,
       byteSize: Number(byteSize) || 0,
       width: Number(width) || 0,
@@ -68,12 +106,12 @@ async function handleCatalogRequest(request, env, pathname) {
     };
 
     await env.DB.prepare(
-      `INSERT OR REPLACE INTO garments (id, owner, data_url, byte_size, width, height, created_at)
+      `INSERT OR REPLACE INTO garments (id, owner_id, data_url, byte_size, width, height, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?)`
     )
       .bind(
         item.id,
-        item.owner,
+        item.ownerId,
         item.dataUrl,
         item.byteSize,
         item.width,
@@ -150,6 +188,10 @@ export default {
 
     if (url.pathname === '/api/decisions') {
       return handleDecisionsRequest(request, env);
+    }
+
+    if (url.pathname === '/api/owners') {
+      return handleOwnersRequest(request, env);
     }
 
     if (url.pathname === '/api/catalog' || url.pathname.startsWith('/api/catalog/')) {
