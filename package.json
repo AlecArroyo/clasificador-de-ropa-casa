@@ -6,6 +6,7 @@
   "description": "App web AR (PWA) para identificar prendas de Alec vs. Andhy usando Gemini Decisions API",
   "scripts": {
     "dev": "vite --host",
+    "dev:cf": "vite build && npx wrangler dev --remote",
     "build": "vite build",
     "preview": "vite preview --host"
   },

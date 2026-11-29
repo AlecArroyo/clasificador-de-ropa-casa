@@ -1,12 +1,9 @@
--- Tabla de propietarios con ID autoincremental
+-- Tabla de dueños/propietarios con ID autoincremental
 CREATE TABLE IF NOT EXISTS owners (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   name TEXT NOT NULL UNIQUE,
   created_at INTEGER NOT NULL DEFAULT (unixepoch() * 1000)
 );
-
--- Propietarios iniciales
-INSERT OR IGNORE INTO owners (name) VALUES ('Alec'), ('Andhy');
 
 -- Tabla principal de prendas referenciando a owners(id)
 CREATE TABLE IF NOT EXISTS garments (

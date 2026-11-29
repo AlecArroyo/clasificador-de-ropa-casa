@@ -15,6 +15,7 @@ import {
   computeFrameDifference,
   createFrameSampler,
 } from '../utils/motionDetector';
+import { getOwnerTheme } from '../utils/ownerColors';
 
 export const SCAN_STATES = {
   MOVING: 'MOVING',
@@ -23,17 +24,14 @@ export const SCAN_STATES = {
   LOCKED: 'LOCKED',
 };
 
-function getReticleClasses(scanState, resultOwner) {
+function getReticleClasses(scanState, resultOwner, owners) {
   if (scanState === SCAN_STATES.STABILIZING || scanState === SCAN_STATES.ANALYZING) {
     return 'border-amber-400 animate-pulse shadow-[0_0_32px_rgba(251,191,36,0.28)]';
   }
 
   if (scanState === SCAN_STATES.LOCKED) {
-    if (resultOwner === 'Alec') {
-      return 'border-emerald-400 shadow-[0_0_36px_rgba(16,185,129,0.35)]';
-    }
-    if (resultOwner === 'Andhy') {
-      return 'border-blue-500 shadow-[0_0_36px_rgba(59,130,246,0.35)]';
+    if (resultOwner && resultOwner !== 'Desconocido') {
+      return getOwnerTheme(resultOwner, owners).reticleBorder;
     }
     return 'border-zinc-400/70 shadow-[0_0_24px_rgba(161,161,170,0.2)]';
   }
@@ -42,6 +40,7 @@ function getReticleClasses(scanState, resultOwner) {
 }
 
 export default function CameraScanner({
+  owners,
   catalog,
   catalogStats,
   isCatalogOpen,
@@ -395,32 +394,40 @@ export default function CameraScanner({
             </div>
           </div>
         ) : !catalogStats.isReady ? (
-          /* Aviso amigable de resiliencia cuando faltan prendas de Alec o Andhy */
+          /* Aviso amigable cuando faltan dueños o prendas de referencia */
           <div className="pointer-events-auto flex max-w-sm flex-col items-center rounded-3xl border border-white/15 bg-black/65 p-6 text-center shadow-2xl backdrop-blur-md">
             <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-emerald-500/20 text-emerald-300">
               <Sparkles className="h-6 w-6" />
             </div>
             <h1 className="text-lg font-bold text-white">Prepara tu catálogo</h1>
             <p className="mt-2 text-sm leading-relaxed text-zinc-200">
-              Agrega al menos <strong className="text-emerald-300">1 prenda de Alec</strong> y{' '}
-              <strong className="text-blue-300">1 prenda de Andhy</strong> para activar la
+              Agrega al menos <strong className="text-emerald-300">2 dueños</strong> y{' '}
+              <strong className="text-blue-300">1 prenda de cada uno</strong> para activar la
               identificación automática en tiempo real.
             </p>
-            <div className="mt-4 flex items-center gap-3 text-xs font-medium text-zinc-300">
-              <span className="rounded-full bg-emerald-500/20 px-3 py-1 text-emerald-200">
-                Alec: {catalogStats.alecCount}
-              </span>
-              <span className="rounded-full bg-blue-500/20 px-3 py-1 text-blue-200">
-                Andhy: {catalogStats.andhyCount}
-              </span>
-            </div>
+            {owners.length > 0 && (
+              <div className="mt-4 flex flex-wrap items-center justify-center gap-2 text-xs font-medium text-zinc-300">
+                {owners.map((owner) => {
+                  const theme = getOwnerTheme(owner.name, owners);
+                  const count = catalogStats.countsByOwner?.[owner.name] || 0;
+                  return (
+                    <span
+                      key={owner.id}
+                      className={`rounded-full px-3 py-1 ${theme.pillSoft}`}
+                    >
+                      {owner.name}: {count}
+                    </span>
+                  );
+                })}
+              </div>
+            )}
             <button
               type="button"
               onClick={onOpenCatalog}
               className="mt-5 inline-flex w-full items-center justify-center gap-2 rounded-2xl bg-emerald-500 px-5 py-3 text-sm font-semibold text-white shadow-lg shadow-emerald-500/25 transition active:scale-95 hover:bg-emerald-400"
             >
               <Shirt className="h-4 w-4" />
-              Abrir Catálogo Prueba
+              Abrir Catálogo
             </button>
           </div>
         ) : (
@@ -428,7 +435,8 @@ export default function CameraScanner({
           <div
             className={`relative flex aspect-square w-full max-w-[300px] items-center justify-center rounded-[2.25rem] border-[3px] transition-all duration-300 ${getReticleClasses(
               scanState,
-              result?.owner
+              result?.owner,
+              owners
             )}`}
           >
             {/* Esquinas decorativas estilo visor AR */}
@@ -448,7 +456,7 @@ export default function CameraScanner({
             )}
 
             {scanState === SCAN_STATES.LOCKED && result && (
-              <ResultBadge result={result} />
+              <ResultBadge result={result} owners={owners} />
             )}
 
             {scanState === SCAN_STATES.LOCKED && apiError && !result && (
@@ -469,11 +477,9 @@ export default function CameraScanner({
           ) : scanState === SCAN_STATES.LOCKED ? (
             <span
               className={`h-2 w-2 rounded-full ${
-                result?.owner === 'Alec'
-                  ? 'bg-emerald-400'
-                  : result?.owner === 'Andhy'
-                    ? 'bg-blue-400'
-                    : 'bg-zinc-400'
+                result?.owner && result.owner !== 'Desconocido'
+                  ? getOwnerTheme(result.owner, owners).dot
+                  : 'bg-zinc-400'
               }`}
             />
           ) : (

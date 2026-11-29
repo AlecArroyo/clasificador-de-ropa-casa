@@ -1,74 +1,13 @@
 import { get, set } from 'idb-keyval';
 
 const CATALOG_KEY = 'clothing-ar-catalog-v1';
+const OWNERS_KEY = 'clothing-ar-owners-v1';
 const CATALOG_API_ENDPOINT = '/api/catalog';
+const OWNERS_API_ENDPOINT = '/api/owners';
 
 export const MAX_IMAGE_DIMENSION = 512;
 export const DEFAULT_JPEG_QUALITY = 0.7;
 export const MAX_IMAGE_BYTES = 150 * 1024; // 150 KB límite estricto del criterio de aceptación
-
-function hydrateCatalogItem(item) {
-  return {
-    ...item,
-    base64: item.base64 || dataUrlToBase64(item.dataUrl),
-  };
-}
-
-/**
- * Intenta leer el catálogo compartido desde Cloudflare D1 (/api/catalog).
- * Devuelve null si el endpoint no está disponible (ej. en Vite dev local sin Worker).
- */
-async function fetchRemoteCatalog() {
-  try {
-    const response = await fetch(CATALOG_API_ENDPOINT, { cache: 'no-store' });
-    const contentType = response.headers.get('content-type') || '';
-    if (!response.ok || !contentType.includes('application/json')) {
-      return null;
-    }
-
-    const data = await response.json();
-    if (!Array.isArray(data?.items)) {
-      return null;
-    }
-
-    const hydrated = data.items.map(hydrateCatalogItem);
-    await set(CATALOG_KEY, hydrated);
-    return hydrated;
-  } catch {
-    return null;
-  }
-}
-
-async function saveRemoteCatalogItem(item) {
-  try {
-    const response = await fetch(CATALOG_API_ENDPOINT, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        id: item.id,
-        owner: item.owner,
-        dataUrl: item.dataUrl,
-        byteSize: item.byteSize,
-        width: item.width,
-        height: item.height,
-        createdAt: item.createdAt,
-      }),
-    });
-    return response.ok;
-  } catch {
-    return false;
-  }
-}
-
-async function deleteRemoteCatalogItem(id) {
-  try {
-    await fetch(`${CATALOG_API_ENDPOINT}/${encodeURIComponent(id)}`, {
-      method: 'DELETE',
-    });
-  } catch {
-    // Si está offline, al menos queda borrado en el caché local
-  }
-}
 
 /**
  * Extrae el payload base64 puro de un data URL JPEG.
@@ -86,6 +25,13 @@ export function estimateBase64Bytes(base64) {
   return Math.floor((base64.length * 3) / 4) - padding;
 }
 
+function hydrateCatalogItem(item) {
+  return {
+    ...item,
+    base64: item.base64 || dataUrlToBase64(item.dataUrl),
+  };
+}
+
 /**
  * Carga un File o Blob en un HTMLImageElement para dibujarlo en Canvas.
  */
@@ -99,7 +45,11 @@ function loadImageFromBlob(blob) {
     };
     img.onerror = (err) => {
       URL.revokeObjectURL(objectUrl);
-      reject(new Error(`No se pudo cargar la imagen seleccionada: ${err?.message || 'formato inválido'}`));
+      reject(
+        new Error(
+          `No se pudo cargar la imagen seleccionada: ${err?.message || 'formato inválido'}`
+        )
+      );
     };
     img.src = objectUrl;
   });
@@ -139,7 +89,6 @@ export function compressDrawableToJpeg(drawable, options = {}) {
   let base64 = '';
   let byteSize = Infinity;
 
-  // Reducir calidad primero y, si aún supera 150 KB, reducir ligeramente dimensiones
   for (let attempt = 0; attempt < 6; attempt++) {
     canvas.width = targetWidth;
     canvas.height = targetHeight;
@@ -185,25 +134,146 @@ export function captureVideoFrame(videoEl) {
   });
 }
 
-/**
- * Lee todo el catálogo desde IndexedDB.
- */
+// ---------------------------------------------------------------------------
+// Dueños / Propietarios (D1 + caché local en IndexedDB)
+// ---------------------------------------------------------------------------
+
+export async function getLocalOwners() {
+  try {
+    const owners = await get(OWNERS_KEY);
+    return Array.isArray(owners) ? owners : [];
+  } catch (error) {
+    console.error('Error leyendo dueños desde IndexedDB:', error);
+    return [];
+  }
+}
+
+export async function loadOwners() {
+  try {
+    const response = await fetch(OWNERS_API_ENDPOINT, { cache: 'no-store' });
+    const contentType = response.headers.get('content-type') || '';
+    if (response.ok && contentType.includes('application/json')) {
+      const data = await response.json();
+      if (Array.isArray(data?.owners)) {
+        await set(OWNERS_KEY, data.owners);
+        return data.owners;
+      }
+    }
+  } catch {
+    // Fallback a IndexedDB si corre sin Worker
+  }
+  return getLocalOwners();
+}
+
+export async function addOwner(rawName) {
+  const name = typeof rawName === 'string' ? rawName.trim() : '';
+  if (!name) {
+    throw new Error('Escribe un nombre para el dueño.');
+  }
+
+  const current = await getLocalOwners();
+  const duplicate = current.find(
+    (o) => o.name.toLowerCase() === name.toLowerCase()
+  );
+  if (duplicate) {
+    throw new Error(`El dueño "${duplicate.name}" ya existe.`);
+  }
+
+  // Intentar guardar en D1 si el Worker está activo
+  let createdOwner = null;
+  try {
+    const response = await fetch(OWNERS_API_ENDPOINT, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name }),
+    });
+    const contentType = response.headers.get('content-type') || '';
+    if (contentType.includes('application/json')) {
+      const data = await response.json();
+      if (!response.ok) {
+        throw new Error(data?.error || `Error HTTP ${response.status}`);
+      }
+      createdOwner = data.owner;
+    }
+  } catch (error) {
+    // Si fue un error de negocio del servidor (400/409), propagarlo
+    if (error instanceof Error && !error.message.includes('Failed to fetch')) {
+      throw error;
+    }
+  }
+
+  if (!createdOwner) {
+    const maxId = current.reduce((max, item) => Math.max(max, Number(item.id) || 0), 0);
+    createdOwner = {
+      id: maxId + 1,
+      name,
+      createdAt: Date.now(),
+    };
+  }
+
+  const updated = [...current, createdOwner];
+  await set(OWNERS_KEY, updated);
+  return { owner: createdOwner, owners: updated };
+}
+
+export async function deleteOwner(owner) {
+  const currentOwners = await getLocalOwners();
+  const updatedOwners = currentOwners.filter((o) => o.id !== owner.id);
+  await set(OWNERS_KEY, updatedOwners);
+
+  const currentCatalog = await getCatalog();
+  const updatedCatalog = currentCatalog.filter(
+    (item) => item.ownerId !== owner.id && item.owner !== owner.name
+  );
+  await set(CATALOG_KEY, updatedCatalog);
+
+  try {
+    await fetch(`${OWNERS_API_ENDPOINT}/${encodeURIComponent(owner.id)}`, {
+      method: 'DELETE',
+    });
+  } catch {
+    // Si está offline, ya quedó borrado en el caché local
+  }
+
+  return { owners: updatedOwners, catalog: updatedCatalog };
+}
+
+// ---------------------------------------------------------------------------
+// Catálogo de prendas (D1 + caché local en IndexedDB)
+// ---------------------------------------------------------------------------
+
 export async function getCatalog() {
   try {
     const items = await get(CATALOG_KEY);
-    return Array.isArray(items) ? items : [];
+    return Array.isArray(items) ? items.map(hydrateCatalogItem) : [];
   } catch (error) {
     console.error('Error leyendo el catálogo desde IndexedDB:', error);
     return [];
   }
 }
 
-/**
- * Comprime y guarda una nueva prenda de referencia en IndexedDB.
- */
+export async function loadCatalog() {
+  try {
+    const response = await fetch(CATALOG_API_ENDPOINT, { cache: 'no-store' });
+    const contentType = response.headers.get('content-type') || '';
+    if (response.ok && contentType.includes('application/json')) {
+      const data = await response.json();
+      if (Array.isArray(data?.items)) {
+        const hydrated = data.items.map(hydrateCatalogItem);
+        await set(CATALOG_KEY, hydrated);
+        return hydrated;
+      }
+    }
+  } catch {
+    // Fallback a IndexedDB si corre sin Worker
+  }
+  return getCatalog();
+}
+
 export async function addCatalogItem({ owner, file }) {
-  if (owner !== 'Alec' && owner !== 'Andhy') {
-    throw new Error('El dueño debe ser "Alec" o "Andhy".');
+  const ownerName = typeof owner === 'string' ? owner.trim() : '';
+  if (!ownerName) {
+    throw new Error('Selecciona un dueño para la prenda.');
   }
 
   const imageEl = await loadImageFromBlob(file);
@@ -218,7 +288,7 @@ export async function addCatalogItem({ owner, file }) {
       typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
         ? crypto.randomUUID()
         : `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`,
-    owner,
+    owner: ownerName,
     dataUrl: compressed.dataUrl,
     base64: compressed.base64,
     byteSize: compressed.byteSize,
@@ -227,133 +297,80 @@ export async function addCatalogItem({ owner, file }) {
     createdAt: Date.now(),
   };
 
+  try {
+    const response = await fetch(CATALOG_API_ENDPOINT, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        id: newItem.id,
+        owner: newItem.owner,
+        dataUrl: newItem.dataUrl,
+        byteSize: newItem.byteSize,
+        width: newItem.width,
+        height: newItem.height,
+        createdAt: newItem.createdAt,
+      }),
+    });
+    const contentType = response.headers.get('content-type') || '';
+    if (contentType.includes('application/json')) {
+      const data = await response.json();
+      if (!response.ok) {
+        throw new Error(data?.error || `Error HTTP ${response.status}`);
+      }
+      if (data?.item) {
+        newItem.ownerId = data.item.ownerId;
+      }
+    }
+  } catch (error) {
+    if (error instanceof Error && !error.message.includes('Failed to fetch')) {
+      throw error;
+    }
+  }
+
   const current = await getCatalog();
   const updated = [newItem, ...current];
   await set(CATALOG_KEY, updated);
-  await saveRemoteCatalogItem(newItem);
   return { item: newItem, catalog: updated };
 }
 
-/**
- * Carga e indexa prendas de prueba incluidas en el repositorio (public/catalogo-prueba/)
- * si el catálogo en IndexedDB está vacío.
- */
-const SAMPLE_CATALOG_ENTRIES = [
-  {
-    owner: 'Alec',
-    candidates: [
-      '/catalogo-prueba/Shirt%201.jpeg',
-      '/catalogo-prueba/alec.jpg',
-      '/catalogo-prueba/alec.jpeg',
-      '/catalogo-prueba/alec.png',
-      '/catalogo-prueba/alec.webp',
-    ],
-  },
-  {
-    owner: 'Andhy',
-    candidates: [
-      '/catalogo-prueba/Shirt%202.jpeg',
-      '/catalogo-prueba/andhy.jpg',
-      '/catalogo-prueba/andhy.jpeg',
-      '/catalogo-prueba/andhy.png',
-      '/catalogo-prueba/andhy.webp',
-    ],
-  },
-];
-
-async function fetchFirstAvailableImageBlob(urls) {
-  for (const url of urls) {
-    try {
-      const response = await fetch(url, { cache: 'no-store' });
-      const contentType = response.headers.get('content-type') || '';
-      if (response.ok && contentType.startsWith('image/')) {
-        return await response.blob();
-      }
-    } catch {
-      // Continuar con la siguiente extensión candidata
-    }
-  }
-  return null;
-}
-
-export async function seedSampleCatalogIfEmpty() {
-  const remote = await fetchRemoteCatalog();
-  if (remote && remote.length > 0) {
-    return remote;
-  }
-
-  const existing = await getCatalog();
-  if (existing.length > 0) {
-    return existing;
-  }
-
-  const seeded = [];
-  for (const entry of SAMPLE_CATALOG_ENTRIES) {
-    const blob = await fetchFirstAvailableImageBlob(entry.candidates);
-    if (!blob) continue;
-
-    try {
-      const imageEl = await loadImageFromBlob(blob);
-      const compressed = compressDrawableToJpeg(imageEl, {
-        maxDimension: MAX_IMAGE_DIMENSION,
-        initialQuality: DEFAULT_JPEG_QUALITY,
-        maxBytes: MAX_IMAGE_BYTES,
-      });
-
-      seeded.push({
-        id: `sample-${entry.owner.toLowerCase()}`,
-        owner: entry.owner,
-        dataUrl: compressed.dataUrl,
-        base64: compressed.base64,
-        byteSize: compressed.byteSize,
-        width: compressed.width,
-        height: compressed.height,
-        createdAt: Date.now(),
-      });
-    } catch (error) {
-      console.warn(`No se pudo procesar la imagen de prueba de ${entry.owner}:`, error);
-    }
-  }
-
-  if (seeded.length > 0) {
-    await set(CATALOG_KEY, seeded);
-    // Si D1 está activo pero vacío, guardar las camisas de prueba también en la nube
-    if (remote !== null) {
-      for (const item of seeded) {
-        await saveRemoteCatalogItem(item);
-      }
-    }
-    return seeded;
-  }
-
-  return existing;
-}
-
-/**
- * Elimina una prenda del catálogo por ID en IndexedDB y en Cloudflare D1.
- */
 export async function deleteCatalogItem(id) {
   const current = await getCatalog();
   const updated = current.filter((item) => item.id !== id);
   await set(CATALOG_KEY, updated);
-  await deleteRemoteCatalogItem(id);
+
+  try {
+    await fetch(`${CATALOG_API_ENDPOINT}/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  } catch {
+    // Si está offline, al menos queda borrado en el caché local
+  }
+
   return updated;
 }
 
 /**
- * Cuenta cuántas prendas hay por dueño.
+ * Calcula estadísticas del catálogo agrupadas por dueño.
+ * El escáner requiere al menos 2 dueños con >= 1 prenda cada uno.
  */
-export function getCatalogStats(catalog) {
-  let alecCount = 0;
-  let andhyCount = 0;
-  for (const item of catalog) {
-    if (item.owner === 'Alec') alecCount += 1;
-    else if (item.owner === 'Andhy') andhyCount += 1;
+export function getCatalogStats(catalog, owners = []) {
+  const countsByOwner = {};
+
+  for (const owner of owners) {
+    countsByOwner[owner.name] = 0;
   }
+
+  for (const item of catalog) {
+    countsByOwner[item.owner] = (countsByOwner[item.owner] || 0) + 1;
+  }
+
+  const ownersWithItems = Object.values(countsByOwner).filter((c) => c >= 1).length;
+
   return {
     total: catalog.length,
-    alecCount,
-    andhyCount,
-    isReady: alecCount >= 1 && andhyCount >= 1,
+    ownersCount: owners.length,
+    countsByOwner,
+    ownersWithItems,
+    isReady: ownersWithItems >= 2,
   };
 }
